@@ -2,11 +2,12 @@ from enum import auto
 from typing import Sequence
 
 import numpy as np
-from rdkit.Chem.rdchem import Atom, HybridizationType
+from rdkit.Chem.rdchem import Atom, HybridizationType, ChiralType
 
 from chemprop.featurizers.base import VectorFeaturizer
 from chemprop.utils.utils import EnumMapping
 
+print("### LOADED atom.py ###", __file__)
 
 class MultiHotAtomFeaturizer(VectorFeaturizer[Atom]):
     """A :class:`MultiHotAtomFeaturizer` uses a multi-hot encoding to featurize atoms.
@@ -286,3 +287,243 @@ def get_multi_hot_atom_featurizer(mode: str | AtomFeatureMode) -> MultiHotAtomFe
             return RIGRAtomFeaturizer()
         case _:
             raise RuntimeError("unreachable code reached!")
+
+# -----------------------------
+# New: SwitchAtomFeaturizer (old + overlap + new, all with per-feature toggles)
+# -----------------------------
+
+DEFAULT_ATOMIC_NUMS = [1, 5, 6, 7, 8, 9, 14, 15, 16, 17, 35, 53]  # organic-like
+DEFAULT_HYBRIDIZATIONS = [
+    HybridizationType.S,
+    HybridizationType.SP,
+    HybridizationType.SP2,
+    HybridizationType.SP3,
+    HybridizationType.SP3D,
+    HybridizationType.SP3D2,
+]
+# tetrahedral-focused chiral tags
+DEFAULT_CHIRAL_TAGS = [
+    int(ChiralType.CHI_UNSPECIFIED),
+    int(ChiralType.CHI_TETRAHEDRAL_CW),
+    int(ChiralType.CHI_TETRAHEDRAL_CCW),
+]
+
+# For a stable heuristic of "degree of unsaturation" on an atom
+TYPICAL_VALENCE = {
+    1: 1,   # H
+    5: 3,   # B
+    6: 4,   # C
+    7: 3,   # N
+    8: 2,   # O
+    9: 1,   # F
+    14: 4,  # Si
+    15: 3,  # P
+    16: 2,  # S
+    17: 1,  # Cl
+    35: 1,  # Br
+    53: 1,  # I
+}
+
+
+class SwitchAtomFeaturizer(VectorFeaturizer[Atom]):
+    """
+    A switchable atom featurizer that includes Chemprop's original MultiHotAtomFeaturizer features
+    (now individually toggleable) + your newly added features.
+
+    Output order = (enabled features are concatenated in this exact order)
+
+    -------------------------
+    [OLD-only (in Chemprop MultiHotAtomFeaturizer, NOT in your new list)]
+    -------------------------
+    * degree
+    * mass
+
+    -------------------------
+    [OVERLAP (in both Chemprop MultiHotAtomFeaturizer AND your new list)]
+    -------------------------
+    * atomic number
+    * formal charge
+    * chiral tag
+    * number of hydrogens
+    * hybridization
+    * aromaticity
+
+    -------------------------
+    [NEW-only (in your new list, NOT in Chemprop MultiHotAtomFeaturizer)]
+    -------------------------
+    * degree of unsaturation
+    * total valence
+    * within a ring
+    """
+
+    def __init__(
+        self,
+
+        # ---- OLD-only toggles ----
+        use_degree: bool = False,
+        use_mass: bool = False,
+
+        # ---- OVERLAP toggles ----
+        use_atomic_number: bool = False,         # (= element)
+        use_formal_charge: bool = False,
+        use_chiral_tag: bool = False,            # (= tetrahedral chirality)
+        use_num_H: bool = False,
+        use_hybridization: bool = False,
+        use_aromaticity: bool = False,
+
+        # ---- NEW-only toggles ----
+        use_degree_unsaturation: bool = False,
+        use_total_valence: bool = False,
+        use_in_ring: bool = False,
+
+        # vocab/config for one-hot features
+        atomic_nums: Sequence[int] = DEFAULT_ATOMIC_NUMS,
+        degrees: Sequence[int] = tuple(range(6)),
+        formal_charges: Sequence[int] = (-1, -2, 1, 2, 0),
+        chiral_tags: Sequence[int] = DEFAULT_CHIRAL_TAGS,
+        num_Hs: Sequence[int] = tuple(range(5)),
+        hybridizations: Sequence[HybridizationType] = DEFAULT_HYBRIDIZATIONS,
+    ):
+        # toggles
+        self.use_degree = use_degree
+        self.use_mass = use_mass
+
+        self.use_atomic_number = use_atomic_number
+        self.use_formal_charge = use_formal_charge
+        self.use_chiral_tag = use_chiral_tag
+        self.use_num_H = use_num_H
+        self.use_hybridization = use_hybridization
+        self.use_aromaticity = use_aromaticity
+
+        self.use_degree_unsaturation = use_degree_unsaturation
+        self.use_total_valence = use_total_valence
+        self.use_in_ring = use_in_ring
+
+        # one-hot maps (+ unknown pad at end)
+        self.atomic_nums = {z: i for i, z in enumerate(atomic_nums)}
+        self.degrees = {d: i for i, d in enumerate(degrees)}
+        self.formal_charges = {c: i for i, c in enumerate(formal_charges)}
+        self.chiral_tags = {t: i for i, t in enumerate(chiral_tags)}
+        self.num_Hs = {h: i for i, h in enumerate(num_Hs)}
+        self.hybridizations = {hyb: i for i, hyb in enumerate(hybridizations)}
+
+    def __len__(self) -> int:
+        dim = 0
+
+        # OLD-only
+        if self.use_degree:
+            dim += 1 + len(self.degrees)
+        if self.use_mass:
+            dim += 1
+
+        # OVERLAP
+        if self.use_atomic_number:
+            dim += 1 + len(self.atomic_nums)
+        if self.use_formal_charge:
+            dim += 1 + len(self.formal_charges)
+        if self.use_chiral_tag:
+            dim += 1 + len(self.chiral_tags)
+        if self.use_num_H:
+            dim += 1 + len(self.num_Hs)
+        if self.use_hybridization:
+            dim += 1 + len(self.hybridizations)
+        if self.use_aromaticity:
+            dim += 1
+
+        # NEW-only
+        if self.use_degree_unsaturation:
+            dim += 1
+        if self.use_total_valence:
+            dim += 1
+        if self.use_in_ring:
+            dim += 1
+
+        return dim
+
+    def __call__(self, a: Atom | None) -> np.ndarray:
+        x = np.zeros(len(self), dtype=np.float32)
+        if a is None:
+            return x
+
+        i = 0
+
+        # -------------------------
+        # OLD-only
+        # -------------------------
+        if self.use_degree:
+            deg = int(a.GetTotalDegree())
+            j = self.degrees.get(deg, len(self.degrees))
+            x[i + j] = 1.0
+            i += 1 + len(self.degrees)
+
+        if self.use_mass:
+            x[i] = float(0.01 * a.GetMass())
+            i += 1
+
+        # -------------------------
+        # OVERLAP
+        # -------------------------
+        if self.use_atomic_number:
+            j = self.atomic_nums.get(a.GetAtomicNum(), len(self.atomic_nums))
+            x[i + j] = 1.0
+            i += 1 + len(self.atomic_nums)
+
+        if self.use_formal_charge:
+            chg = int(a.GetFormalCharge())
+            j = self.formal_charges.get(chg, len(self.formal_charges))
+            x[i + j] = 1.0
+            i += 1 + len(self.formal_charges)
+
+        if self.use_chiral_tag:
+            tag = int(a.GetChiralTag())
+            j = self.chiral_tags.get(tag, len(self.chiral_tags))
+            x[i + j] = 1.0
+            i += 1 + len(self.chiral_tags)
+
+        if self.use_num_H:
+            h = int(a.GetTotalNumHs())
+            j = self.num_Hs.get(h, len(self.num_Hs))
+            x[i + j] = 1.0
+            i += 1 + len(self.num_Hs)
+
+        if self.use_hybridization:
+            hyb = a.GetHybridization()
+            j = self.hybridizations.get(hyb, len(self.hybridizations))
+            x[i + j] = 1.0
+            i += 1 + len(self.hybridizations)
+
+        if self.use_aromaticity:
+            x[i] = 1.0 if a.GetIsAromatic() else 0.0
+            i += 1
+
+        # -------------------------
+        # NEW-only
+        # -------------------------
+        if self.use_degree_unsaturation:
+            z = a.GetAtomicNum()
+            tv = float(TYPICAL_VALENCE.get(z, a.GetTotalValence()))
+
+            bond_order_sum = 0.0
+            mol = a.GetOwningMol()
+            ai = a.GetIdx()
+            for nbr in a.GetNeighbors():
+                b = mol.GetBondBetweenAtoms(ai, nbr.GetIdx())
+                bond_order_sum += b.GetBondTypeAsDouble()
+
+            num_h = float(a.GetTotalNumHs())
+            unsat = tv - bond_order_sum - num_h
+            if unsat < 0:
+                unsat = 0.0
+
+            x[i] = float(unsat)
+            i += 1
+
+        if self.use_total_valence:
+            x[i] = float(a.GetTotalValence())
+            i += 1
+
+        if self.use_in_ring:
+            x[i] = 1.0 if a.IsInRing() else 0.0
+            i += 1
+
+        return x
