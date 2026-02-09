@@ -21,6 +21,7 @@ from rich.console import Console
 from rich.table import Column, Table
 import torch
 import torch.nn as nn
+import json
 
 from chemprop.cli.common import (
     add_common_args,
@@ -388,6 +389,27 @@ def add_train_args(parser: ArgumentParser) -> ArgumentParser:
         help="Number of layers in bond constrainer FFN top model",
     )
 
+    feat_args = parser.add_argument_group("featurization args")
+
+    feat_args.add_argument(
+        "--atom-featurizer",
+        default=None,
+        help=(
+            "Atom featurizer used to create MolGraph atom features. "
+            "None -> use legacy --multi-hot-atom-featurizer-mode. "
+            "Options: switch_atom (or switch), or legacy modes V1/V2/ORGANIC/RIGR."
+        ),
+    )
+
+    feat_args.add_argument(
+        "--atom-featurizer-kwargs",
+        default=None,
+        help=(
+            "JSON string of kwargs passed into the atom featurizer, e.g. "
+            "'{\"foo\": 1, \"bar\": true}'. Only used when --atom-featurizer is set."
+        ),
+    )
+
     train_data_args = parser.add_argument_group("training input data args")
     train_data_args.add_argument(
         "-w",
@@ -580,6 +602,18 @@ def add_train_args(parser: ArgumentParser) -> ArgumentParser:
 
 
 def process_train_args(args: Namespace) -> Namespace:
+    # ensure args has these attrs even if older configs
+    if not hasattr(args, "atom_featurizer"):
+        args.atom_featurizer = None
+    if not hasattr(args, "atom_featurizer_kwargs"):
+        args.atom_featurizer_kwargs = None
+
+    # JSON string -> dict
+    if isinstance(args.atom_featurizer_kwargs, str):
+        args.atom_featurizer_kwargs = json.loads(args.atom_featurizer_kwargs)
+    elif args.atom_featurizer_kwargs is None:
+        args.atom_featurizer_kwargs = {}
+
     return args
 
 
@@ -1198,6 +1232,8 @@ def build_datasets(args, train_data, val_data, test_data):
                 args.multi_hot_atom_featurizer_mode,
                 args.use_cuikmolmaker_featurization,
                 n_workers=args.num_workers,
+                atom_featurizer=args.atom_featurizer,
+                atom_featurizer_kwargs=args.atom_featurizer_kwargs,
             )
             for data in train_data
         ]
@@ -1211,6 +1247,8 @@ def build_datasets(args, train_data, val_data, test_data):
                     args.multi_hot_atom_featurizer_mode,
                     args.use_cuikmolmaker_featurization,
                     n_workers=args.num_workers,
+                    atom_featurizer=args.atom_featurizer,
+                    atom_featurizer_kwargs=args.atom_featurizer_kwargs,
                 )
                 for data in val_data
             ]
@@ -1226,6 +1264,8 @@ def build_datasets(args, train_data, val_data, test_data):
                     args.multi_hot_atom_featurizer_mode,
                     args.use_cuikmolmaker_featurization,
                     n_workers=args.num_workers,
+                    atom_featurizer=args.atom_featurizer,
+                    atom_featurizer_kwargs=args.atom_featurizer_kwargs,
                 )
                 for data in test_data
             ]
@@ -1242,6 +1282,8 @@ def build_datasets(args, train_data, val_data, test_data):
             args.multi_hot_atom_featurizer_mode,
             args.use_cuikmolmaker_featurization,
             n_workers=args.num_workers,
+            atom_featurizer=args.atom_featurizer,
+            atom_featurizer_kwargs=args.atom_featurizer_kwargs,
         )
         if len(val_data) > 0:
             val_dset = make_dataset(
@@ -1250,6 +1292,8 @@ def build_datasets(args, train_data, val_data, test_data):
                 args.multi_hot_atom_featurizer_mode,
                 args.use_cuikmolmaker_featurization,
                 n_workers=args.num_workers,
+                atom_featurizer=args.atom_featurizer,
+                atom_featurizer_kwargs=args.atom_featurizer_kwargs,
             )
         else:
             val_dset = None
@@ -1260,6 +1304,8 @@ def build_datasets(args, train_data, val_data, test_data):
                 args.multi_hot_atom_featurizer_mode,
                 args.use_cuikmolmaker_featurization,
                 n_workers=args.num_workers,
+                atom_featurizer=args.atom_featurizer,
+                atom_featurizer_kwargs=args.atom_featurizer_kwargs,
             )
         else:
             test_dset = None

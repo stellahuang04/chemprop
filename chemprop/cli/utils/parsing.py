@@ -18,7 +18,7 @@ from chemprop.data.datasets import (
     MoleculeDataset,
     ReactionDataset,
 )
-from chemprop.featurizers.atom import get_multi_hot_atom_featurizer
+from chemprop.featurizers.atom import get_multi_hot_atom_featurizer, SwitchAtomFeaturizer
 from chemprop.featurizers.bond import MultiHotBondFeaturizer, RIGRBondFeaturizer
 from chemprop.featurizers.molecule import MoleculeFeaturizerRegistry
 from chemprop.featurizers.molgraph import (
@@ -532,23 +532,61 @@ def make_dataset(
     multi_hot_atom_featurizer_mode: Literal["V1", "V2", "ORGANIC", "RIGR"] = "V2",
     cuikmolmaker_featurization: bool = False,
     n_workers: int = 0,
+    # ===== NEW =====
+    atom_featurizer: str | None = None,
+    atom_featurizer_kwargs: dict | None = None,
 ) -> MoleculeDataset | CuikmolmakerDataset | MolAtomBondDataset | ReactionDataset:
-    atom_featurizer = get_multi_hot_atom_featurizer(multi_hot_atom_featurizer_mode)
-    match multi_hot_atom_featurizer_mode:
+    """
+    Build datasets and choose which atom featurizer is used to create MolGraph.V.
+
+    atom_featurizer:
+      - None: use legacy multi_hot_atom_featurizer_mode (V1/V2/ORGANIC/RIGR)
+      - "switch_atom": use SwitchAtomFeaturizer(**atom_featurizer_kwargs)
+      - "V1"/"V2"/"ORGANIC"/"RIGR": explicit legacy modes
+    """
+    atom_featurizer_kwargs = atom_featurizer_kwargs or {}
+
+    # -------------------------
+    # NEW: choose atom featurizer object
+    # -------------------------
+    if atom_featurizer is None:
+        atom_featurizer_obj = get_multi_hot_atom_featurizer(multi_hot_atom_featurizer_mode)
+        atom_featurizer_mode_for_bond = multi_hot_atom_featurizer_mode  # keep legacy bond choice logic
+    else:
+        key = atom_featurizer.strip()
+        key_lower = key.lower()
+
+        if key_lower in {"switch_atom", "switch"}:
+            atom_featurizer_obj = SwitchAtomFeaturizer(**atom_featurizer_kwargs)
+            # 你原本 bond_featurizer 的 match 是依據 "multi_hot_atom_featurizer_mode"
+            # 為了不大改（最穩），這裡用 V2 的 bond 設定
+            atom_featurizer_mode_for_bond = "V2"
+        else:
+            # allow explicit legacy keys through atom_featurizer too
+            atom_featurizer_obj = get_multi_hot_atom_featurizer(key.upper())
+            atom_featurizer_mode_for_bond = key.upper()
+
+    # -------------------------
+    # bond featurizer (keep your existing behavior)
+    # -------------------------
+    match atom_featurizer_mode_for_bond:
         case "RIGR":
             bond_featurizer = RIGRBondFeaturizer()
         case "V1" | "V2" | "ORGANIC":
             bond_featurizer = MultiHotBondFeaturizer()
         case _:
             raise TypeError(
-                f"Unsupported atom featurizer mode '{multi_hot_atom_featurizer_mode=}'!"
+                f"Unsupported atom featurizer mode '{atom_featurizer_mode_for_bond=}'!"
             )
 
+    # -------------------------
+    # dataset construction (use atom_featurizer_obj)
+    # -------------------------
     if isinstance(data[0], MolAtomBondDatapoint):
         extra_atom_fdim = data[0].V_f.shape[1] if data[0].V_f is not None else 0
         extra_bond_fdim = data[0].E_f.shape[1] if data[0].E_f is not None else 0
         featurizer = SimpleMoleculeMolGraphFeaturizer(
-            atom_featurizer=atom_featurizer,
+            atom_featurizer=atom_featurizer_obj,
             bond_featurizer=bond_featurizer,
             extra_atom_fdim=extra_atom_fdim,
             extra_bond_fdim=extra_bond_fdim,
@@ -562,7 +600,7 @@ def make_dataset(
         if cuikmolmaker_featurization:
             add_h = data[0]._add_h
             featurizer = CuikmolmakerMolGraphFeaturizer(
-                atom_featurizer_mode=multi_hot_atom_featurizer_mode,
+                atom_featurizer_mode=atom_featurizer_mode_for_bond,
                 extra_atom_fdim=extra_atom_fdim,
                 extra_bond_fdim=extra_bond_fdim,
                 add_h=add_h,
@@ -570,7 +608,7 @@ def make_dataset(
             return CuikmolmakerDataset(data, featurizer)
 
         featurizer = SimpleMoleculeMolGraphFeaturizer(
-            atom_featurizer=atom_featurizer,
+            atom_featurizer=atom_featurizer_obj,
             bond_featurizer=bond_featurizer,
             extra_atom_fdim=extra_atom_fdim,
             extra_bond_fdim=extra_bond_fdim,
@@ -578,7 +616,7 @@ def make_dataset(
         return MoleculeDataset(data, featurizer, n_workers=n_workers)
 
     featurizer = CondensedGraphOfReactionFeaturizer(
-        mode_=reaction_mode, atom_featurizer=atom_featurizer, bond_featurizer=bond_featurizer
+        mode_=reaction_mode, atom_featurizer=atom_featurizer_obj, bond_featurizer=bond_featurizer
     )
 
     return ReactionDataset(data, featurizer, n_workers=n_workers)
