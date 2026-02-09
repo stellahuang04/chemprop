@@ -247,8 +247,11 @@ class SwitchMolFeaturizer(VectorFeaturizer[Mol]):
                     "use_rdkit_2d=True already includes these RDKit descriptors. "
                     f"Turn OFF the individual switches to avoid duplicates: {dup}"
                 )
+        logger.info(f"DEBUG SwitchMolFeaturizer __init__ use_charge={self.use_charge}")
+
 
     def __len__(self) -> int:
+        logger.info(f"DEBUG SwitchMolFeaturizer __len__ self_id={id(self)} use_charge={self.use_charge}")
         dim = 0
 
         # old
@@ -283,6 +286,7 @@ class SwitchMolFeaturizer(VectorFeaturizer[Mol]):
         return dim
 
     def __call__(self, mol: Chem.Mol) -> np.ndarray:
+        logger.info(f"DEBUG SwitchMolFeaturizer __call__ self_id={id(self)} use_charge={self.use_charge}")
         feats: List[float] = []
 
         # ===== old =====

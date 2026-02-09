@@ -137,6 +137,7 @@ def make_datapoints(
     E_fss: list[list[np.ndarray] | list[None]] | None,
     V_dss: list[list[np.ndarray] | list[None]] | None,
     molecule_featurizers: list[str] | None,
+    molecule_featurizer_kwargs: dict | None,
     keep_h: bool,
     add_h: bool,
     ignore_stereo: bool,
@@ -277,6 +278,9 @@ def make_datapoints(
             mol_descriptors = np.vstack(
                 [np.hstack([mf(dp.mol) for mf in molecule_featurizers]) for dp in mol_data]
             )
+            logger.info(f"DEBUG mol_descriptors shape = {mol_descriptors.shape}")
+            logger.info(f"DEBUG first row type={type(mol_descriptors[0])}, len={len(mol_descriptors[0])}")
+            logger.info(f"DEBUG first 5 vals = {mol_descriptors[0][:5] if len(mol_descriptors[0])>0 else 'EMPTY'}")
             X_d = mol_descriptors if X_d is None else np.hstack([X_d, mol_descriptors])
         for dp, desc in zip(mol_data, X_d):
             setattr(dp, "x_d", desc)
@@ -329,7 +333,13 @@ def make_datapoints(
     elif molecule_featurizers is None:
         pass
     else:
-        molecule_featurizers = [MoleculeFeaturizerRegistry[mf]() for mf in molecule_featurizers]
+        mf_kwargs_map = molecule_featurizer_kwargs or {}
+
+        molecule_featurizers = [
+            MoleculeFeaturizerRegistry[mf](**mf_kwargs_map.get(mf, {}))
+            for mf in molecule_featurizers
+        ]
+
 
         if len(smiss) > 0:
             mol_descriptors = np.hstack(
@@ -419,6 +429,9 @@ def make_datapoints(
         ]
         for rxn_idx, rxns in enumerate(rxnss)
     ]
+    if molecule_featurizers:
+        logger.info(f"Using molecule featurizers: {[mf.__class__.__name__ for mf in molecule_featurizers]}")
+        logger.info(f"Molecule featurizer dims: {[len(mf) for mf in molecule_featurizers]}")
 
     return mol_data, rxn_data
 

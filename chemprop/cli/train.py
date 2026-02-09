@@ -410,6 +410,17 @@ def add_train_args(parser: ArgumentParser) -> ArgumentParser:
         ),
     )
 
+    feat_args.add_argument(
+        "--molecule-featurizer-kwargs",
+        default=None,
+        help=(
+            "JSON string of kwargs passed into each molecule featurizer. "
+            "Recommended format: a JSON dict mapping featurizer name -> kwargs dict. "
+            "Example: "
+            "'{\"switch_mol\": {\"use_morgan_binary\": true, \"use_charge\": true}}'"
+        ),
+    )
+
     train_data_args = parser.add_argument_group("training input data args")
     train_data_args.add_argument(
         "-w",
@@ -613,6 +624,14 @@ def process_train_args(args: Namespace) -> Namespace:
         args.atom_featurizer_kwargs = json.loads(args.atom_featurizer_kwargs)
     elif args.atom_featurizer_kwargs is None:
         args.atom_featurizer_kwargs = {}
+
+    if not hasattr(args, "molecule_featurizer_kwargs"):
+        args.molecule_featurizer_kwargs = None
+
+    if isinstance(args.molecule_featurizer_kwargs, str):
+        args.molecule_featurizer_kwargs = json.loads(args.molecule_featurizer_kwargs)
+    elif args.molecule_featurizer_kwargs is None:
+        args.molecule_featurizer_kwargs = {}
 
     return args
 
@@ -2161,6 +2180,7 @@ def main(args):
 
     featurization_kwargs = dict(
         molecule_featurizers=args.molecule_featurizers,
+        molecule_featurizer_kwargs=args.molecule_featurizer_kwargs,
         keep_h=args.keep_h,
         add_h=args.add_h,
         ignore_stereo=args.ignore_stereo,
@@ -2178,6 +2198,25 @@ def main(args):
         output_dir.mkdir(exist_ok=True, parents=True)
 
         train_dset, val_dset, test_dset = build_datasets(args, train_data, val_data, test_data)
+
+        # ===== DEBUG START =====
+        try:
+            if isinstance(train_dset, MulticomponentDataset):
+                base = train_dset.datasets[0]
+                logger.info(f"DEBUG multicomponent: base d_xd={base.d_xd}")
+                X0 = base.X_d[0]
+                logger.info(f"DEBUG multicomponent: base X_d[0] is None? {X0 is None}")
+                if X0 is not None:
+                    logger.info(f"DEBUG multicomponent: base X_d shape={base.X_d.shape}")
+            else:
+                logger.info(f"DEBUG d_xd(train)={train_dset.d_xd}")
+                X0 = train_dset.X_d[0]
+                logger.info(f"DEBUG X_d[0] is None? {X0 is None}")
+                if X0 is not None:
+                    logger.info(f"DEBUG X_d shape={train_dset.X_d.shape}")
+        except Exception as e:
+            logger.info(f"DEBUG cannot access X_d[0]: {e}")
+        # ===== DEBUG END =====
 
         if args.save_smiles_splits:
             save_smiles_splits(args, output_dir, train_dset, val_dset, test_dset)
