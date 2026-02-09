@@ -421,6 +421,12 @@ def add_train_args(parser: ArgumentParser) -> ArgumentParser:
         ),
     )
 
+    feat_args.add_argument(
+    "--skip-invalid-smiles",
+    action="store_true",
+    help="Skip datapoints with invalid SMILES instead of raising an error."
+    )
+
     train_data_args = parser.add_argument_group("training input data args")
     train_data_args.add_argument(
         "-w",
@@ -2186,6 +2192,7 @@ def main(args):
         ignore_stereo=args.ignore_stereo,
         reorder_atoms=args.reorder_atoms,
         use_cuikmolmaker_featurization=args.use_cuikmolmaker_featurization,
+        skip_invalid_smiles=args.skip_invalid_smiles,
     )
 
     splits = build_splits(args, format_kwargs, featurization_kwargs)

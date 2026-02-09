@@ -148,6 +148,7 @@ def make_datapoints(
     reorder_atoms: bool,
     use_cuikmolmaker_featurization: bool,
     n_workers: int = 0,
+    skip_invalid_smiles: bool = False,
 ) -> tuple[
     list[list[MoleculeDatapoint]] | list[list[LazyMoleculeDatapoint]], list[list[ReactionDatapoint]]
 ]:
@@ -300,41 +301,130 @@ def make_datapoints(
             parallel_execute(
                 make_mol,
                 [(smi, keep_h, add_h, ignore_stereo, reorder_atoms) for smi in smis],
+                func_kwargs=[{"skip_invalid_smiles": skip_invalid_smiles}] * len(smis),
                 n_workers=n_workers,
             )
             for smis in smiss
         ]
 
     if len(rxnss) > 0:
-        rctss = [
-            parallel_execute(
-                make_mol,
-                [
-                    (
-                        f"{rct_smi}.{agt_smi}" if agt_smi else rct_smi,
-                        keep_h,
-                        add_h,
-                        ignore_stereo,
-                        reorder_atoms,
-                    )
-                    for rct_smi, agt_smi, _ in (rxn.split(">") for rxn in rxns)
-                ],
-                n_workers=n_workers,
-            )
-            for rxns in rxnss
-        ]
+        rctss = []
+        for rxns in rxnss:
+            rct_args = [
+                (
+                    (f"{rct_smi}.{agt_smi}" if agt_smi else rct_smi),
+                    keep_h,
+                    add_h,
+                    ignore_stereo,
+                    reorder_atoms,
+                )
+                for rct_smi, agt_smi, _ in (rxn.split(">") for rxn in rxns)
+            ]
+            rct_kwargs = [{"skip_invalid_smiles": skip_invalid_smiles}] * len(rct_args)
 
-        pdtss = [
-            parallel_execute(
-                make_mol,
-                [
-                    (pdt_smi, keep_h, add_h, ignore_stereo, reorder_atoms)
-                    for _, _, pdt_smi in (rxn.split(">") for rxn in rxns)
-                ],
-                n_workers=n_workers,
+            rctss.append(
+                parallel_execute(
+                    make_mol,
+                    func_args=rct_args,
+                    func_kwargs=rct_kwargs,
+                    n_workers=n_workers,
+                )
             )
-            for rxns in rxnss
-        ]
+
+
+        pdtss = []
+        for rxns in rxnss:
+            pdt_args = [
+                (pdt_smi, keep_h, add_h, ignore_stereo, reorder_atoms)
+                for _, _, pdt_smi in (rxn.split(">") for rxn in rxns)
+            ]
+            pdt_kwargs = [{"skip_invalid_smiles": skip_invalid_smiles}] * len(pdt_args)
+
+            pdtss.append(
+                parallel_execute(
+                    make_mol,
+                    func_args=pdt_args,
+                    func_kwargs=pdt_kwargs,
+                    n_workers=n_workers,
+                )
+            )
+
+    valid = np.ones(N, dtype=bool)
+
+    # molecules
+    if len(smiss) > 0:
+        for mol_idx in range(len(molss)):
+            valid &= np.array([m is not None for m in molss[mol_idx]], dtype=bool)
+
+    # reactions (reactant/product)
+    if len(rxnss) > 0:
+        for rxn_idx in range(len(rctss)):
+            valid &= np.array([m is not None for m in rctss[rxn_idx]], dtype=bool)
+            valid &= np.array([m is not None for m in pdtss[rxn_idx]], dtype=bool)
+
+    n_bad = int((~valid).sum())
+    if n_bad > 0:
+        if not skip_invalid_smiles:
+            # 理論上不會到這裡，因為 skip=False 時 make_mol 會 raise
+            raise RuntimeError(f"Found {n_bad} invalid SMILES but skip_invalid_smiles=False")
+        logger.warning(f"Skipping {n_bad}/{N} datapoints due to invalid SMILES.")
+    
+    # =========================
+    # NEW: filter invalid SMILES rows (skip_invalid_smiles)
+    # =========================
+    if skip_invalid_smiles:
+        valid = np.ones(N, dtype=bool)
+
+        # molecules
+        if len(smiss) > 0:
+            for mol_idx in range(len(molss)):
+                valid &= np.array([m is not None for m in molss[mol_idx]], dtype=bool)
+
+        # reactions: reactant/product must both be valid
+        if len(rxnss) > 0:
+            for rxn_idx in range(len(rctss)):
+                valid &= np.array([m is not None for m in rctss[rxn_idx]], dtype=bool)
+                valid &= np.array([m is not None for m in pdtss[rxn_idx]], dtype=bool)
+
+        n_bad = int((~valid).sum())
+        if n_bad > 0:
+            logger.warning(f"Skipping {n_bad}/{N} datapoints due to invalid SMILES.")
+
+            idx = np.where(valid)[0].tolist()
+            N = len(idx)
+
+            # ---- filter scalar/array-like things ----
+            Y = Y[idx]
+            weights = weights[idx]
+
+            # lt_mask / gt_mask in your code have already been converted to list of length N earlier:
+            # gt_mask = [None] * N if gt_mask is None else gt_mask
+            # lt_mask = [None] * N if lt_mask is None else lt_mask
+            gt_mask = [gt_mask[i] for i in idx]
+            lt_mask = [lt_mask[i] for i in idx]
+
+            # X_d can be None, np.ndarray, or list[None]
+            if X_d is None:
+                pass
+            elif isinstance(X_d, list):
+                X_d = [X_d[i] for i in idx]
+            else:
+                X_d = X_d[idx]
+
+            # ---- filter SMILES lists + mol objects ----
+            if len(smiss) > 0:
+                smiss = [[smis[i] for i in idx] for smis in smiss]
+                molss = [[mols[i] for i in idx] for mols in molss]
+
+                # V_fss / E_fss / V_dss are list-of-(list-of-length-N)
+                V_fss = [[vf[i] for i in idx] for vf in V_fss]
+                E_fss = [[ef[i] for i in idx] for ef in E_fss]
+                V_dss = [[vd[i] for i in idx] for vd in V_dss]
+
+            if len(rxnss) > 0:
+                rxnss = [[rxns[i] for i in idx] for rxns in rxnss]
+                rctss = [[rcts[i] for i in idx] for rcts in rctss]
+                pdtss = [[pdts[i] for i in idx] for pdts in pdtss]
 
     if X_d is None and molecule_featurizers is None:
         X_d = [None] * N
