@@ -29,6 +29,10 @@ from chemprop.featurizers.molgraph import (
 )
 from chemprop.utils import create_and_call_object, make_mol, parallel_execute
 
+def _call_featurizer(mf, mol):
+    """Helper for parallel_execute: call an existing featurizer instance on a mol."""
+    return mf(mol)
+
 logger = logging.getLogger(__name__)
 
 
@@ -274,7 +278,11 @@ def make_datapoints(
         elif molecule_featurizers is None:
             pass
         else:
-            molecule_featurizers = [MoleculeFeaturizerRegistry[mf]() for mf in molecule_featurizers]
+            mf_kwargs_map = molecule_featurizer_kwargs or {}
+            molecule_featurizers = [
+                MoleculeFeaturizerRegistry[mf](**mf_kwargs_map.get(mf, {}))
+                for mf in molecule_featurizers
+            ]
             mol_descriptors = np.vstack(
                 [np.hstack([mf(dp.mol) for mf in molecule_featurizers]) for dp in mol_data]
             )
@@ -348,8 +356,8 @@ def make_datapoints(
                         [
                             np.vstack(
                                 parallel_execute(
-                                    create_and_call_object,
-                                    [(mf.__class__, (mol,)) for mol in mols],
+                                    _call_featurizer,
+                                    [(mf, mol) for mol in mols],
                                     n_workers=n_workers,
                                 )
                             )
@@ -359,6 +367,7 @@ def make_datapoints(
                     for mols in molss
                 ]
             )
+
             if X_d is None:
                 X_d = mol_descriptors
             else:
@@ -367,13 +376,8 @@ def make_datapoints(
         if len(rxnss) > 0:
 
             def construct_row(rct, pdt, molecule_featurizers):
-                return np.hstack(
-                    [
-                        create_and_call_object(mf.__class__, (mol,))
-                        for mf in molecule_featurizers
-                        for mol in (rct, pdt)
-                    ]
-                )
+                return np.hstack([mf(mol) for mf in molecule_featurizers for mol in (rct, pdt)])
+
 
             rct_pdt_descriptors = np.hstack(
                 [
